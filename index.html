@@ -210,6 +210,29 @@
   let currentDate = new Date();
   currentDate.setDate(1);
   let staffs = [];
+  let allStaffs = [];
+  let staffDateRules = new Map();
+
+  function staffEligible(id, date) {
+    const rule=staffDateRules.get(String(id));
+    return !rule || !rule.last_work_date || date <= rule.last_work_date;
+  }
+
+  function applyHalfDayOptions(staff) {
+    const meta=staffDateRules.get(String(staff.id));
+    const rule=STAFF_RULES[canonicalStaffName(staff.name)];
+    if (!rule || rule.mode!=="off") return;
+    rule.options=rule.options.filter(o=>!['AM_OFF','PM_OFF'].includes(o.value));
+    if (meta && meta.allow_half_day_rest) {
+      rule.options.push({value:"AM_OFF",label:"午前休み"},{value:"PM_OFF",label:"午後休み"});
+    }
+  }
+
+  async function loadStaffDateRules() {
+    const result=await client.rpc("get_staff_date_rules");
+    if (result.error) throw new Error("職員の適用期間を取得できませんでした："+result.error.message);
+    staffDateRules=new Map((result.data || []).map(r=>[String(r.staff_id),r]));
+  }
   let schedule = {};
   let holidays = {};
   let selectedDates = new Set();
@@ -342,6 +365,8 @@
 
   function patternLabel(value, staffName) {
     if (value==="OFF") return "休";
+    if (value==="AM_OFF") return "午前休み";
+    if (value==="PM_OFF") return "午後休み";
     if (value==="PUBLIC_REST") return "公休";
     if (value==="PAID") return "有給";
 
@@ -447,7 +472,16 @@
       });
     }
 
-    staffs = rawStaffs.filter(staff => !!getRuleByName(staff.name));
+    await loadStaffDateRules();
+    allStaffs=rawStaffs;
+    allStaffs.forEach(applyHalfDayOptions);
+    refreshStaffOptions();
+  }
+
+  function refreshStaffOptions() {
+    const prior=staffSelect.value;
+    const start=dateKey(currentDate.getFullYear(),currentDate.getMonth(),1);
+    staffs=allStaffs.filter(staff=>!!getRuleByName(staff.name) && staffEligible(staff.id,start));
     staffSelect.innerHTML = '<option value="">名前を選択してください</option>';
 
     staffs.forEach(staff => {
@@ -456,6 +490,8 @@
       option.textContent = displayStaffName(staff.name);
       staffSelect.appendChild(option);
     });
+    if (staffs.some(staff=>String(staff.id)===prior)) staffSelect.value=prior;
+    else if (prior) resetPinVerification();
   }
 
   async function loadSchedule() {
@@ -487,6 +523,7 @@
 
     schedule = {};
     (result.data || []).forEach(row => {
+      if (!staffEligible(row.staff_id,row.work_date)) return;
       if (!schedule[row.work_date]) schedule[row.work_date] = [];
       schedule[row.work_date].push({
         staffId:row.staff_id,
@@ -578,9 +615,9 @@
     });
 
     if (rule.mode === "off") {
-      modeInfo.textContent = "「休み希望」か「有給」を選んでから、日付を選択してください。";
+      modeInfo.textContent = "希望内容を選んでから、日付を選択してください。";
       patternLabelEl.textContent = "希望内容";
-      patternHelp.textContent = "「休み希望」または「有給」を選べます。";
+      patternHelp.textContent = rule.options.map(o=>o.label).join("・")+"を選べます。";
     } else {
       modeInfo.textContent =
         rule.options.length === 1
@@ -917,6 +954,8 @@
     currentDate.setMonth(currentDate.getMonth() - 1);
     selectedDates.clear();
     memoInput.value = "";
+    refreshStaffOptions();
+    updateStaffMode();
     await loadSchedule();
   });
 
@@ -924,6 +963,8 @@
     currentDate.setMonth(currentDate.getMonth() + 1);
     selectedDates.clear();
     memoInput.value = "";
+    refreshStaffOptions();
+    updateStaffMode();
     await loadSchedule();
   });
 
